@@ -12,13 +12,13 @@ log, session, cache runtime, dan berkas unggahan tetap disimpan di Hostinger.
    direkomendasikan untuk konfigurasi ini.
 3. Buat database MySQL dan pengguna database di hPanel.
 4. Aktifkan SSH melalui **Websites → Dashboard → Advanced → SSH Access**.
-5. Catat host, port, username, dan path absolut website. Path umumnya:
-   `/home/u123456789/domains/example.com/public_html`.
+5. Catat host, port, username, dan path absolut domain. Path umumnya:
+   `/home/u123456789/domains/example.com`.
 
 ## 2. Buat `.env` produksi di server
 
 File `.env` sengaja tidak pernah diunggah dari GitHub. Masuk ke Hostinger lewat
-SSH, lalu buat `.env` di dalam `public_html` berdasarkan
+SSH, lalu buat `.env` pada release aplikasi pertama berdasarkan
 `.env.hostinger.example`. Ganti domain dan seluruh kredensial database.
 
 Buat `APP_KEY` unik di komputer lokal tanpa menyimpan perubahan `.env`:
@@ -70,7 +70,7 @@ Tambahkan repository variables berikut:
 | Variable | Isi |
 | --- | --- |
 | `HOSTINGER_DEPLOY_ENABLED` | `true` setelah seluruh konfigurasi Hostinger siap |
-| `HOSTINGER_DEPLOY_PATH` | Path absolut `public_html` |
+| `HOSTINGER_DEPLOY_PATH` | Path absolut domain, tanpa `/public_html` |
 | `HOSTINGER_PHP_BIN` | `php` atau binary PHP 8.2+, misalnya `/opt/alt/php83/usr/bin/php` |
 
 Opsional tetapi disarankan: buat GitHub Environment bernama `production`, lalu
@@ -101,9 +101,11 @@ Workflow **Test and deploy to Hostinger** akan:
 3. menginstal dependency dan membangun aset Vite;
 4. menjalankan test Laravel;
 5. membuat paket produksi tanpa dependency development;
-6. menyinkronkan paket ke `public_html` tanpa menimpa data runtime;
-7. menjalankan migration, storage link, dan cache Laravel;
-8. mengaktifkan kembali aplikasi meskipun salah satu langkah gagal.
+6. membuat release baru pada direktori `releases`;
+7. mempertahankan `.env`, storage, upload, log, session, dan cache bersama;
+8. menjalankan migration serta cache Laravel;
+9. mengaktifkan release melalui symlink `application`;
+10. mengaktifkan kembali aplikasi meskipun salah satu langkah gagal.
 
 Deployment dapat dijalankan ulang secara manual dari tab **Actions**. Jangan
 menjalankan `php artisan db:seed` di produksi: seeder proyek berisi akun dan data

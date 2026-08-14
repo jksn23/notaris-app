@@ -33,10 +33,10 @@ if [[ ! "$HOSTINGER_SSH_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || [[ ! "$HOSTINGER_SSH_USE
     exit 1
 fi
 
-# The restrictive path check protects rsync --delete from a broad or accidental target.
-if [[ ! "$HOSTINGER_DEPLOY_PATH" =~ ^/home/[A-Za-z0-9._-]+/domains/[A-Za-z0-9.-]+/public_html$ ]]; then
-    echo "HOSTINGER_DEPLOY_PATH must be an absolute Hostinger public_html path." >&2
-    echo "Expected: /home/u123456789/domains/example.com/public_html" >&2
+# Restrict every remote operation to one Hostinger domain directory.
+if [[ ! "$HOSTINGER_DEPLOY_PATH" =~ ^/home/[A-Za-z0-9._-]+/domains/[A-Za-z0-9.-]+$ ]]; then
+    echo "HOSTINGER_DEPLOY_PATH must be an absolute Hostinger domain path." >&2
+    echo "Expected: /home/u123456789/domains/example.com" >&2
     exit 1
 fi
 
@@ -46,85 +46,112 @@ if [[ ! "$HOSTINGER_PHP_BIN" =~ ^(/[A-Za-z0-9._+-]+)+$|^php$ ]]; then
     exit 1
 fi
 
+release_suffix="${GITHUB_SHA:-$(date -u +%Y%m%d%H%M%S)}"
+release_suffix="${release_suffix:0:12}"
+if [[ ! "$release_suffix" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Release identifier contains unsupported characters." >&2
+    exit 1
+fi
+
+RELEASE_NAME="notaris-app-${release_suffix}"
+RELEASE_PATH="$HOSTINGER_DEPLOY_PATH/releases/$RELEASE_NAME"
 SSH_TARGET="${HOSTINGER_SSH_USER}@${HOSTINGER_SSH_HOST}"
 SSH_OPTIONS=(-p "$HOSTINGER_SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes)
 
-echo "Checking the configured production directory..."
+echo "Checking the atomic deployment layout..."
 ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" \
-    "test -d '$HOSTINGER_DEPLOY_PATH' && test -f '$HOSTINGER_DEPLOY_PATH/.env'"
+    "test -d '$HOSTINGER_DEPLOY_PATH/public_html' && test -d '$HOSTINGER_DEPLOY_PATH/releases' && test -L '$HOSTINGER_DEPLOY_PATH/application' && { test -f '$HOSTINGER_DEPLOY_PATH/shared/.env' || test -f '$HOSTINGER_DEPLOY_PATH/application/.env'; } && command -v rsync >/dev/null"
 
 maintenance_enabled=0
 restore_remote_application() {
     if (( maintenance_enabled == 1 )); then
         ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" \
-            "if test -f '$HOSTINGER_DEPLOY_PATH/artisan'; then cd '$HOSTINGER_DEPLOY_PATH' && '$HOSTINGER_PHP_BIN' artisan up; fi" || true
+            "if test -f '$HOSTINGER_DEPLOY_PATH/application/artisan'; then cd '$HOSTINGER_DEPLOY_PATH/application' && '$HOSTINGER_PHP_BIN' artisan up; fi" || true
     fi
 }
 trap restore_remote_application EXIT
 
 echo "Enabling Laravel maintenance mode..."
 ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" \
-    "if test -f '$HOSTINGER_DEPLOY_PATH/artisan'; then cd '$HOSTINGER_DEPLOY_PATH' && '$HOSTINGER_PHP_BIN' artisan down --retry=60; fi"
+    "cd '$HOSTINGER_DEPLOY_PATH/application' && '$HOSTINGER_PHP_BIN' artisan down --retry=60"
 maintenance_enabled=1
 
+echo "Creating release $RELEASE_NAME..."
+ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" \
+    "test ! -e '$RELEASE_PATH' && mkdir -p '$RELEASE_PATH'"
+
 echo "Uploading application files..."
-rsync -az --delete-delay \
+rsync -az \
     -e "ssh -p $HOSTINGER_SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes" \
     --exclude='.env' \
     --exclude='public/storage' \
-    --exclude='storage/app/public/***' \
-    --exclude='storage/framework/cache/data/***' \
-    --exclude='storage/framework/sessions/***' \
-    --exclude='storage/framework/views/***' \
-    --exclude='storage/logs/***' \
-    "$SOURCE_DIR/" "$SSH_TARGET:$HOSTINGER_DEPLOY_PATH/"
+    "$SOURCE_DIR/" "$SSH_TARGET:$RELEASE_PATH/"
 
-echo "Running Laravel production tasks..."
-ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" bash -s -- "$HOSTINGER_DEPLOY_PATH" "$HOSTINGER_PHP_BIN" <<'REMOTE_SCRIPT'
+echo "Preparing and activating the release..."
+ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" bash -s -- \
+    "$HOSTINGER_DEPLOY_PATH" "$RELEASE_PATH" "$HOSTINGER_PHP_BIN" <<'REMOTE_SCRIPT'
 set -Eeuo pipefail
 
 deploy_path="$1"
-php_bin="$2"
+release_path="$2"
+php_bin="$3"
+shared_path="$deploy_path/shared"
+public_path="$deploy_path/public_html"
 
-cd "$deploy_path"
-test -f .env
-test -f artisan
+test -f "$release_path/artisan"
+test -f "$release_path/vendor/autoload.php"
+test -f "$public_path/index.php"
+grep -q '../application/vendor/autoload.php' "$public_path/index.php"
 
 mkdir -p \
-    storage/app/public \
-    storage/framework/cache/data \
-    storage/framework/sessions \
-    storage/framework/views \
-    storage/logs \
-    bootstrap/cache
+    "$shared_path/storage/app/private" \
+    "$shared_path/storage/app/public" \
+    "$shared_path/storage/framework/cache/data" \
+    "$shared_path/storage/framework/sessions" \
+    "$shared_path/storage/framework/testing" \
+    "$shared_path/storage/framework/views" \
+    "$shared_path/storage/logs"
 
-chmod -R u+rwX storage bootstrap/cache
+if [[ ! -f "$shared_path/.env" ]]; then
+    cp -p "$deploy_path/application/.env" "$shared_path/.env"
+fi
+chmod 600 "$shared_path/.env"
 
-maintenance_enabled=0
-restore_application() {
-    if (( maintenance_enabled == 1 )); then
-        "$php_bin" artisan up || true
-    fi
-}
-trap restore_application EXIT
+if [[ -d "$release_path/storage" && ! -L "$release_path/storage" ]]; then
+    mv "$release_path/storage" "$release_path/storage-template"
+fi
+ln -sfn "$shared_path/.env" "$release_path/.env"
+ln -sfn "$shared_path/storage" "$release_path/storage"
+chmod -R u+rwX "$shared_path/storage" "$release_path/bootstrap/cache"
 
-maintenance_enabled=1
-
+cd "$release_path"
 "$php_bin" artisan optimize:clear
 "$php_bin" artisan migrate --force
-if [[ ! -e public/storage && ! -L public/storage ]]; then
-    "$php_bin" artisan storage:link
-fi
 "$php_bin" artisan config:cache
 "$php_bin" artisan route:cache
 "$php_bin" artisan view:cache
+
+rsync -a --delete \
+    --exclude='index.php' \
+    --exclude='storage' \
+    "$release_path/public/" "$public_path/"
+
+if [[ -e "$public_path/storage" && ! -L "$public_path/storage" ]]; then
+    echo "public_html/storage exists but is not a symlink." >&2
+    exit 1
+fi
+ln -sfn "$shared_path/storage/app/public" "$public_path/storage"
+
+ln -sfn "$release_path" "$deploy_path/application.next"
+mv -Tf "$deploy_path/application.next" "$deploy_path/application"
+
+cd "$deploy_path/application"
 "$php_bin" artisan up
+
+echo "Release activated: $release_path"
+REMOTE_SCRIPT
 
 maintenance_enabled=0
 trap - EXIT
 
 echo "Deployment completed successfully."
-REMOTE_SCRIPT
-
-maintenance_enabled=0
-trap - EXIT
