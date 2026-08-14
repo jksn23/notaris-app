@@ -13,6 +13,8 @@ Laravel is a web application framework with expressive, elegant syntax. We belie
 
 > Panduan deployment otomatis GitHub ke Hostinger Business Hosting tersedia di
 > [`DEPLOYMENT_HOSTINGER.md`](DEPLOYMENT_HOSTINGER.md).
+> Ringkasan arsitektur dan audit kesiapan produksi tersedia di
+> [`ANALISIS_PROYEK.md`](ANALISIS_PROYEK.md).
 
 - [Simple, fast routing engine](https://laravel.com/docs/routing).
 - [Powerful dependency injection container](https://laravel.com/docs/container).

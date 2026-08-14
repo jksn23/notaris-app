@@ -53,6 +53,20 @@ echo "Checking the configured production directory..."
 ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" \
     "test -d '$HOSTINGER_DEPLOY_PATH' && test -f '$HOSTINGER_DEPLOY_PATH/.env'"
 
+maintenance_enabled=0
+restore_remote_application() {
+    if (( maintenance_enabled == 1 )); then
+        ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" \
+            "if test -f '$HOSTINGER_DEPLOY_PATH/artisan'; then cd '$HOSTINGER_DEPLOY_PATH' && '$HOSTINGER_PHP_BIN' artisan up; fi" || true
+    fi
+}
+trap restore_remote_application EXIT
+
+echo "Enabling Laravel maintenance mode..."
+ssh "${SSH_OPTIONS[@]}" "$SSH_TARGET" \
+    "if test -f '$HOSTINGER_DEPLOY_PATH/artisan'; then cd '$HOSTINGER_DEPLOY_PATH' && '$HOSTINGER_PHP_BIN' artisan down --retry=60; fi"
+maintenance_enabled=1
+
 echo "Uploading application files..."
 rsync -az --delete-delay \
     -e "ssh -p $HOSTINGER_SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=yes" \
@@ -94,12 +108,13 @@ restore_application() {
 }
 trap restore_application EXIT
 
-"$php_bin" artisan down --retry=60 || true
 maintenance_enabled=1
 
 "$php_bin" artisan optimize:clear
 "$php_bin" artisan migrate --force
-"$php_bin" artisan storage:link || true
+if [[ ! -e public/storage && ! -L public/storage ]]; then
+    "$php_bin" artisan storage:link
+fi
 "$php_bin" artisan config:cache
 "$php_bin" artisan route:cache
 "$php_bin" artisan view:cache
@@ -110,3 +125,6 @@ trap - EXIT
 
 echo "Deployment completed successfully."
 REMOTE_SCRIPT
+
+maintenance_enabled=0
+trap - EXIT

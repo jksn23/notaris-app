@@ -34,7 +34,7 @@ Salin hasilnya ke `APP_KEY` pada `.env` server. Pastikan `APP_DEBUG=false`.
 Di komputer lokal, buat pasangan kunci khusus deployment:
 
 ```bash
-ssh-keygen -t ed25519 -C "github-actions-hostinger" -f hostinger_deploy_key
+ssh-keygen -t ed25519 -N "" -C "github-actions-hostinger" -f hostinger_deploy_key
 ```
 
 Tambahkan isi `hostinger_deploy_key.pub` sebagai SSH key di hPanel. Simpan isi
@@ -69,11 +69,16 @@ Tambahkan repository variables berikut:
 
 | Variable | Isi |
 | --- | --- |
+| `HOSTINGER_DEPLOY_ENABLED` | `true` setelah seluruh konfigurasi Hostinger siap |
 | `HOSTINGER_DEPLOY_PATH` | Path absolut `public_html` |
 | `HOSTINGER_PHP_BIN` | `php` atau binary PHP 8.2+, misalnya `/opt/alt/php83/usr/bin/php` |
 
 Opsional tetapi disarankan: buat GitHub Environment bernama `production`, lalu
 aktifkan approval atau branch protection sesuai kebutuhan tim.
+
+Selama `HOSTINGER_DEPLOY_ENABLED` belum bernilai `true`, job build dan test tetap
+berjalan, sedangkan upload ke Hostinger dilewati. Ini membuat repository dapat
+diverifikasi di GitHub sebelum kredensial server tersedia.
 
 ## 5. Push dan deployment pertama
 
@@ -92,16 +97,29 @@ git push -u origin main
 Workflow **Test and deploy to Hostinger** akan:
 
 1. memvalidasi Composer;
-2. menginstal dependency dan membangun aset Vite;
-3. menjalankan test Laravel;
-4. membuat paket produksi tanpa dependency development;
-5. menyinkronkan paket ke `public_html` tanpa menimpa data runtime;
-6. menjalankan migration, storage link, dan cache Laravel;
-7. mengaktifkan kembali aplikasi meskipun salah satu langkah gagal.
+2. menolak dependency PHP dengan advisory keamanan yang diketahui;
+3. menginstal dependency dan membangun aset Vite;
+4. menjalankan test Laravel;
+5. membuat paket produksi tanpa dependency development;
+6. menyinkronkan paket ke `public_html` tanpa menimpa data runtime;
+7. menjalankan migration, storage link, dan cache Laravel;
+8. mengaktifkan kembali aplikasi meskipun salah satu langkah gagal.
 
 Deployment dapat dijalankan ulang secara manual dari tab **Actions**. Jangan
 menjalankan `php artisan db:seed` di produksi: seeder proyek berisi akun dan data
 demo.
+
+Dependency PHP telah diperbarui dan audit 14 Agustus 2026 tidak menemukan
+advisory. Jika audit pipeline gagal pada masa mendatang, lakukan pembaruan di
+branch terpisah, periksa perubahan lock file, lalu jalankan:
+
+```bash
+composer update --with-all-dependencies
+composer audit --locked
+php artisan test
+```
+
+Jangan melewati audit hanya agar deployment menjadi hijau.
 
 ## 6. Pemeriksaan setelah deployment
 
